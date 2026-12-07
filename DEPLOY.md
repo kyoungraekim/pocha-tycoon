@@ -219,6 +219,59 @@ deployed on Onyx, public code, README, demo video.
       video plays. Submit before the deadline with buffer — do not
       leave the broadcast to the last hour.
 
+## Realm v2 deployment plan (after v1 activation)
+
+v2 is the security-hardening release in `realm-v2/` (see
+[CHANGELOG.md](CHANGELOG.md)). It deploys **only after** the v1
+package above is enabled by an approver and the Step 7 smoke test
+passes live. v2 uses a new package path and needs its own approver
+enablement; v1 stays untouched.
+
+Package path: `gno.land/r/$ADDR/tavern/v2`
+(`realm-v2/gnomod.toml` already carries the deploy address).
+
+```sh
+# 1. Verify the v2 test suite (73 tests, all should pass).
+gno test ./realm-v2
+
+# 2. Simulate the v2 deploy.
+gnokey maketx addpkg \
+  -pkgpath gno.land/r/$ADDR/tavern/v2 \
+  -pkgdir ./realm-v2 \
+  -gas-fee 1000000ugnot -gas-wanted 500000000 \
+  -simulate only \
+  -chainid onyx-1 -remote $RPC \
+  $KEY
+
+# 3. Broadcast (swap -simulate only for -broadcast), then request
+#    approver enablement for the v2 path the same way as v1.
+```
+
+Client changes v2 requires (the browser demo's Adena wiring must
+match before v2 goes live):
+
+- Every chance game is commit-reveal: generate a random secret
+  client-side, send `CommitOf(secret)` (exported by the realm) when
+  opening, persist the secret until reveal, then reveal within 96
+  blocks or the bet/ticket is forfeited.
+- Serving is three calls: `OpenServe(customer, drink, commit)` →
+  `SubmitServeTiming(nonce, timing)` (from the next block) →
+  `SettleServe(secret)` once the entropy checkpoint exists (the
+  realm panics with a wait message until then; retry after a few
+  blocks). `ResolveServe`/`ResolveDuel`/`ResolveDice` no longer
+  exist.
+- The slot machine is gone from the realm; remove any client entry
+  point. The attendance gacha is new on-chain: `DrawGacha(commit)`
+  → `RevealGacha(secret)`.
+- Re-simulate gas for the new call set before broadcasting player
+  transactions; `addpkg` figures above are v1-measured ballparks.
+
+`BuyItem`/GNOT payments are **not** in v2. They ship only in a later
+release built on this hardened randomness, with the payment entry
+point additionally requiring `cur.Previous().IsUserCall()` (see
+`callerOf` in `realm-v2/tavern.gno`). Mainnet deployment must use a
+fresh, never-exposed key.
+
 ## Troubleshooting
 
 - **`expected user package path` / module errors** — Step 4 was
