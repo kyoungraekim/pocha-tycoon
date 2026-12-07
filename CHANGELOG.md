@@ -1,5 +1,17 @@
 # Changelog
 
+## Realm v2 display profile — names in rankings
+
+- `Register(name, gender)` now stores the keeper's chosen display
+  name and gender (0 unspecified, 1 female, 2 male). Rankings show
+  the name with the address shortened (`g1abcd…wxyz`) as secondary
+  text instead of the raw address; `SetTavernName(name)` renames.
+  Names are validated (1–32 runes, no control characters) and
+  markdown-escaped at render. Display only — no game rule reads
+  either field. Tests: 74/74 pass.
+- Render overview and leaderboard pages carry a support contact
+  line (81kkll9@gmail.com).
+
 ## Realm v2 (security hardening) — implemented in `realm-v2/`, not yet deployed
 
 Deployment is gated on the v1 package being enabled on Onyx and

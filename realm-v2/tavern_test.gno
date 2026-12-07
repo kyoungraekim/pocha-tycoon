@@ -71,7 +71,7 @@ func asUser(name string) address {
 func registerAs(cur realm, name string) *Tavern {
 	addr := asUser(name)
 	// Cross after SetRealm so cur.Previous() is the user realm.
-	Register(cross(cur))
+	Register(cross(cur), name, 0)
 	return lookup(addr.String())
 }
 
@@ -171,7 +171,7 @@ func TestRegisterTwicePanics(cur realm, t *testing.T) {
 	testing.SetRealm(testing.NewUserRealm(testutils.TestAddress("duplicate")))
 	v := registerAs(cur, "duplicate")
 	v.Coins = 123
-	expectPanic(t, "double registration", func() { Register(cross(cur)) })
+	expectPanic(t, "double registration", func() { Register(cross(cur), "dup", 0) })
 	eq64(t, "coins unchanged", v.Coins, 123)
 }
 
@@ -2668,8 +2668,69 @@ func TestRenderEscaping(cur realm, t *testing.T) {
 	v.Score = 10
 	updateLeaderboard(v)
 	out = Render("leaderboard")
-	if !strings.Contains(out, v.Owner.String()) {
-		t.Error("leaderboard should list the registered owner")
+	if !strings.Contains(out, "renderesc") {
+		t.Error("leaderboard should list the keeper by name")
+	}
+	if !strings.Contains(out, shortAddress(v.Owner.String())) {
+		t.Error("leaderboard should show the shortened address as secondary text")
+	}
+	if strings.Contains(out, v.Owner.String()) {
+		t.Error("leaderboard should not show the full raw address")
+	}
+}
+
+func TestTavernNameDisplay(cur realm, t *testing.T) {
+	resetTests()
+	testing.SetRealm(testing.NewUserRealm(testutils.TestAddress("named")))
+	v := registerAs(cur, "named")
+	if v.Name != "named" {
+		t.Errorf("register should store the chosen name, got %q", v.Name)
+	}
+
+	// Gender is stored at Register and shown on the tavern page.
+	testing.SetRealm(testing.NewUserRealm(testutils.TestAddress("gendered")))
+	Register(cross(cur), "아린포차", 1)
+	g := lookup(testutils.TestAddress("gendered").String())
+	if g == nil || g.Gender != 1 {
+		t.Fatal("register should store gender")
+	}
+	out := Render("tavern/" + g.Owner.String())
+	if !strings.Contains(out, "아린포차") || !strings.Contains(out, "Female") {
+		t.Error("tavern page should show name and gender")
+	}
+	expectPanic(t, "bad gender", func() {
+		testing.SetRealm(testing.NewUserRealm(testutils.TestAddress("badgender")))
+		Register(cross(cur), "ok", 3)
+	})
+
+	// Rename refreshes the leaderboard snapshot; markdown in names is
+	// escaped, never injected.
+	testing.SetRealm(testing.NewUserRealm(testutils.TestAddress("named")))
+	SetTavernName(cross(cur), "A`B[link](http://evil.example)")
+	v.Score = 42
+	updateLeaderboard(v)
+	out = Render("leaderboard")
+	if !strings.Contains(out, escapeMarkdown("A`B[link](http://evil.example)")) {
+		t.Error("leaderboard should show the escaped tavern name")
+	}
+	if strings.Contains(out, "[link](http://evil.example)") {
+		t.Error("name markdown must not inject a link")
+	}
+	if !strings.Contains(out, shortAddress(v.Owner.String())) {
+		t.Error("leaderboard should keep the shortened address next to the name")
+	}
+
+	// Name validation: empty, over-long, and control characters panic.
+	expectPanic(t, "empty name", func() { SetTavernName(cross(cur), "   ") })
+	expectPanic(t, "long name", func() { SetTavernName(cross(cur), strings.Repeat("가", 33)) })
+	expectPanic(t, "newline name", func() { SetTavernName(cross(cur), "a\nb") })
+
+	// Contact line appears on the overview and leaderboard renders.
+	if !strings.Contains(Render(""), "81kkll9@gmail.com") {
+		t.Error("overview should show the support contact")
+	}
+	if !strings.Contains(Render("leaderboard"), "81kkll9@gmail.com") {
+		t.Error("leaderboard should show the support contact")
 	}
 }
 
@@ -2678,7 +2739,7 @@ func TestCallerIdentity(cur realm, t *testing.T) {
 	// A realm-to-realm call (previous realm is code, not a user) is
 	// rejected: a third-party realm cannot register or act for a user.
 	testing.SetRealm(testing.NewCodeRealm("gno.land/r/evil/realm"))
-	expectPanic(t, "register from realm", func() { Register(cross(cur)) })
+	expectPanic(t, "register from realm", func() { Register(cross(cur), "dup", 0) })
 
 	testing.SetRealm(testing.NewUserRealm(testutils.TestAddress("identity2")))
 	v := registerAs(cur, "identity2")

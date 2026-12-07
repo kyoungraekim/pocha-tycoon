@@ -514,6 +514,10 @@ The hackathon build is a complete loop — brew, bounce-serve, earn, upgrade, co
 
 Each phase ships as a realm upgrade players can verify on-chain; no phase depends on a private server or off-chain state. Progress is measurable in public: active taverns, serves per day, and season participation are all readable from realm state.
 
+## Contact / Support
+
+Bug reports and inquiries: **81kkll9@gmail.com**
+
 ## License
 
 MIT. See [LICENSE](LICENSE) for the full license text.

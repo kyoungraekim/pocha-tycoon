@@ -19,7 +19,8 @@ import (
 // accepted and no payouts leave the game.
 //
 // Public actions (all take the realm as first argument):
-//   Register()                                   create your tavern
+//   Register(name, gender)                       create your tavern (name shown in rankings)
+//   SetTavernName(name)                          rename your tavern
 //   BuyIngredients("barley"|"hops"|"honey"|"berries", quantity)
 //   StartBrew("ale"|"mead"|"berry")              one batch (3 mugs)
 //   CollectBrews()                               collect every finished batch
@@ -251,6 +252,13 @@ type DailyState struct {
 type Tavern struct {
 	Owner address
 
+	// Display profile chosen at Register: the keeper's name (shown on
+	// the leaderboard instead of the raw address) and gender
+	// (0 unspecified, 1 female, 2 male). Display only; no game rule
+	// reads either field.
+	Name   string
+	Gender int
+
 	Coins    int64
 	Lifetime int64 // lifetime service coins (sales + tips + bonuses)
 
@@ -477,9 +485,12 @@ type GachaState struct {
 	TargetEpoch int64
 }
 
-// LeaderEntry is one seasonal leaderboard row.
+// LeaderEntry is one seasonal leaderboard row. Name is the keeper's
+// chosen display name snapshot; rankings show it instead of the raw
+// address (the address stays as the row identity and tiebreak key).
 type LeaderEntry struct {
 	Addr        string
+	Name        string
 	Score       int64
 	Matched     int
 	FinalHeight int64
@@ -1316,7 +1327,7 @@ func updateLeaderboard(t *Tavern) {
 		}
 	}
 	candidates = append(candidates, LeaderEntry{
-		Addr: key, Score: t.Score, Matched: t.ScoreMatched,
+		Addr: key, Name: t.Name, Score: t.Score, Matched: t.ScoreMatched,
 		FinalHeight: t.ScoreHeight, SeasonID: t.SeasonID,
 	})
 	for i := 1; i < len(candidates); i++ {
@@ -1346,14 +1357,35 @@ func leaderBetter(a, b LeaderEntry) bool {
 	return a.Addr < b.Addr
 }
 
-func Register(cur realm) {
+// cleanTavernName validates a keeper display name: 1..32 runes after
+// trimming, no control characters. The name is user-controlled text
+// reflected into Render output, so every render path escapes it with
+// escapeMarkdown; validation here only bounds length and layout abuse.
+func cleanTavernName(name string) string {
+	name = strings.TrimSpace(name)
+	require(name != "", "Tavern name must not be empty.")
+	require(len([]rune(name)) <= 32, "Tavern name must be at most 32 characters.")
+	for _, r := range name {
+		require(r >= 0x20 && r != 0x7f, "Tavern name must not contain control characters.")
+	}
+	return name
+}
+
+// Register opens a tavern for the caller. name is the keeper's chosen
+// display name (shown on the leaderboard instead of the raw address);
+// gender is 0 unspecified, 1 female, 2 male. Both are display profile
+// only and never affect game rules.
+func Register(cur realm, name string, gender int) {
 	caller := callerOf(cur)
 	key := caller.String()
 	require(lookup(key) == nil, "This address already has a tavern.")
+	require(gender >= 0 && gender <= 2, "Gender must be 0 (unspecified), 1 (female), or 2 (male).")
 
 	height := runtime.ChainHeight()
 	t := &Tavern{
 		Owner:              caller,
+		Name:               cleanTavernName(name),
+		Gender:             gender,
 		Coins:              startingCoins,
 		Barley:             12,
 		Hops:               12,
@@ -1381,6 +1413,15 @@ func Register(cur realm) {
 	}
 	syncSeason(t, height)
 	syncDay(t, height)
+	save(key, t)
+	updateLeaderboard(t)
+}
+
+// SetTavernName renames the caller's tavern. The leaderboard snapshot
+// refreshes immediately so rankings show the new name.
+func SetTavernName(cur realm, name string) {
+	t, key := owned(cur)
+	t.Name = cleanTavernName(name)
 	save(key, t)
 	updateLeaderboard(t)
 }
@@ -3358,12 +3399,31 @@ func projectedCustomers(t *Tavern, height int64) []Customer {
 	return seated
 }
 
+// shortAddress renders an address as first 6 + last 4 characters for
+// secondary display next to a keeper's name.
+func shortAddress(addr string) string {
+	if len(addr) <= 12 {
+		return addr
+	}
+	return addr[:6] + "…" + addr[len(addr)-4:]
+}
+
+// keeperLabel is the leaderboard display for one row: the keeper's
+// chosen name first, with the shortened address as secondary text.
+// Names are user-controlled, so they are markdown-escaped; rows from
+// before names existed fall back to the shortened address alone.
+func keeperLabel(e LeaderEntry) string {
+	short := escapeMarkdown(shortAddress(e.Addr))
+	if e.Name == "" {
+		return "`" + short + "`"
+	}
+	return escapeMarkdown(e.Name) + " (`" + short + "`)"
+}
+
 func leaderboardMarkdown(entries []LeaderEntry, title string) string {
-	// Addresses are realm-generated, but escape them anyway so no
-	// stored string can inject markdown into the rendered page.
 	lines := []string{"## " + title, "", "| Rank | Keeper | Score | Matched |", "| --- | --- | ---: | ---: |"}
 	for i, e := range entries {
-		lines = append(lines, "| "+number(i+1)+" | `"+escapeMarkdown(e.Addr)+"` | "+amount(e.Score)+" | "+number(e.Matched)+" |")
+		lines = append(lines, "| "+number(i+1)+" | "+keeperLabel(e)+" | "+amount(e.Score)+" | "+number(e.Matched)+" |")
 	}
 	if len(entries) == 0 {
 		lines = append(lines, "| — | No scores yet | 0 | 0 |")
@@ -3459,10 +3519,19 @@ func tavernMarkdown(t *Tavern, height int64) string {
 		maskShown = 0
 	}
 
+	keeper := "`" + t.Owner.String() + "`"
+	if t.Name != "" {
+		keeper = "**" + escapeMarkdown(t.Name) + "** (`" + t.Owner.String() + "`)"
+		if t.Gender == 1 {
+			keeper += " · Female"
+		} else if t.Gender == 2 {
+			keeper += " · Male"
+		}
+	}
 	lines := []string{
 		"# Pocha Tycoon: God of Drinking Games",
 		"",
-		"Keeper: `" + t.Owner.String() + "`",
+		"Keeper: " + keeper,
 		"",
 		"Block **" + amount(height) + "** · Day **" + amount(dayID(height)) +
 			"** · Season **" + amount(seasonID(height)) + "** (" + festivalName +
@@ -3787,10 +3856,12 @@ func Render(path string) string {
 	path = strings.Trim(path, "/")
 
 	if path == "leaderboard" {
-		return "# Pocha Tycoon: God of Drinking Games\n\n" + leaderboardMarkdown(leaders, "Seasonal leaderboard (top 100)")
+		return "# Pocha Tycoon: God of Drinking Games\n\n" + leaderboardMarkdown(leaders, "Seasonal leaderboard (top 100)") +
+			"\n\n---\n\nSupport / 문의: 81kkll9@gmail.com (bug reports and inquiries welcome)"
 	}
 	if path == "previous" {
-		return "# Pocha Tycoon: God of Drinking Games\n\n" + leaderboardMarkdown(prevLeaders, "Previous season (final)")
+		return "# Pocha Tycoon: God of Drinking Games\n\n" + leaderboardMarkdown(prevLeaders, "Previous season (final)") +
+			"\n\n---\n\nSupport / 문의: 81kkll9@gmail.com (bug reports and inquiries welcome)"
 	}
 	if path == "" {
 		featured, bonus, festivalName := festivalFor(seasonID(height))
@@ -3802,10 +3873,12 @@ func Render(path string) string {
 			"Block **" + amount(height) + "** · Season **" + amount(seasonID(height)) +
 			"** — " + festivalName + " (" + drinkName(featured) + " +" + amount(bonus) + " coins per sale)\n\n" +
 			goldenLine(height) + " " + specialLine(height) + "\n\n" +
-			"Call `Register()` to open your tavern with **180 coins**, 6 mugs of ale, " +
-			"starter ingredients, and two thirsty miners. View your tavern at " +
+			"Call `Register(name, gender)` to open your tavern with **180 coins**, 6 mugs of ale, " +
+			"starter ingredients, and two thirsty miners. Your chosen name is what the " +
+			"rankings show (gender: 0 unspecified, 1 female, 2 male). View your tavern at " +
 			"`tavern/<your-address>`.\n\n" +
-			leaderboardMarkdown(leaders, "Seasonal leaderboard (top 100)")
+			leaderboardMarkdown(leaders, "Seasonal leaderboard (top 100)") +
+			"\n\n---\n\nSupport / 문의: 81kkll9@gmail.com (bug reports and inquiries welcome)"
 	}
 
 	key := strings.TrimPrefix(path, "tavern/")
@@ -3816,7 +3889,7 @@ func Render(path string) string {
 			shown = "(invalid address)"
 		}
 		return "# Pocha Tycoon: God of Drinking Games\n\nNo tavern exists for `" + shown + "`.\n\n" +
-			"Call `Register()` to create yours with **180 coins**, **6 ale**, " +
+			"Call `Register(name, gender)` to create yours with **180 coins**, **6 ale**, " +
 			"**12 barley**, **12 hops**, **4 honey**, and **4 berries**.\n\n" +
 			leaderboardMarkdown(leaders, "Seasonal leaderboard (top 100)")
 	}
